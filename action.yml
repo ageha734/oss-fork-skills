@@ -1,0 +1,151 @@
+name: OSS Fork Skills Upstream PR
+description: Validate a fork contribution and optionally open and link its upstream draft pull request.
+author: ageha734
+branding:
+  icon: git-pull-request
+  color: blue
+inputs:
+  pull-number:
+    description: Open PR in the calling fork targeting its default integration branch.
+    required: true
+  fork-only-commit:
+    description: First fork-only commit on the protected integration branch.
+    required: true
+  mirror-branch:
+    description: Fork mirror branch. Defaults to the parent's default branch.
+    required: false
+  publish:
+    description: Set to true to create or link a draft after preview.
+    default: 'false'
+  expected-head:
+    description: Head SHA returned by preview. Required to publish.
+  upstream-token:
+    description: Upstream PR credential from the upstream-pr Environment. Required only to create a draft.
+outputs:
+  head:
+    description: Verified feature head SHA.
+    value: ${{ fromJSON(steps.pr.outputs.data).head.sha }}
+  upstream-url:
+    description: Existing or newly created upstream pull request URL.
+    value: ${{ fromJSON(steps.created.outputs.data || '{}').html_url || fromJSON(steps.open.outputs.data)[0].html_url }}
+runs:
+  using: composite
+  steps:
+    - id: repo
+      uses: octokit/request-action@b91aabaa861c777dcdb14e2387e30eddf04619ae
+      env:
+        GITHUB_TOKEN: ${{ github.token }}
+      with:
+        route: GET /repos/${{ github.repository }}
+    - name: Require the fork's protected workflow branch
+      if: >-
+        !fromJSON(steps.repo.outputs.data).fork || fromJSON(steps.repo.outputs.data).private ||
+        !fromJSON(steps.repo.outputs.data).parent.full_name ||
+        github.ref != format('refs/heads/{0}', fromJSON(steps.repo.outputs.data).default_branch) ||
+        fromJSON(steps.repo.outputs.data).default_branch == (inputs.mirror-branch || fromJSON(steps.repo.outputs.data).parent.default_branch) ||
+        !inputs.fork-only-commit || !inputs.pull-number ||
+        (inputs.publish != 'true' && inputs.publish != 'false')
+      shell: bash
+      run: exit 1
+    - id: pr
+      uses: octokit/request-action@b91aabaa861c777dcdb14e2387e30eddf04619ae
+      env:
+        GITHUB_TOKEN: ${{ github.token }}
+      with:
+        route: GET /repos/${{ github.repository }}/pulls/{number}
+        number: ${{ inputs.pull-number }}
+    - name: Require an open same-fork feature with a verified head
+      if: >-
+        fromJSON(steps.pr.outputs.data).state != 'open' ||
+        fromJSON(steps.pr.outputs.data).base.ref != fromJSON(steps.repo.outputs.data).default_branch ||
+        fromJSON(steps.pr.outputs.data).head.repo.full_name != github.repository ||
+        fromJSON(steps.pr.outputs.data).head.ref == fromJSON(steps.repo.outputs.data).default_branch ||
+        fromJSON(steps.pr.outputs.data).head.ref == (inputs.mirror-branch || fromJSON(steps.repo.outputs.data).parent.default_branch) ||
+        fromJSON(steps.pr.outputs.data).head.ref == fromJSON(steps.repo.outputs.data).parent.default_branch ||
+        (inputs.publish == 'true' && inputs.expected-head != fromJSON(steps.pr.outputs.data).head.sha)
+      shell: bash
+      run: exit 1
+    - id: integration
+      uses: octokit/request-action@b91aabaa861c777dcdb14e2387e30eddf04619ae
+      env:
+        GITHUB_TOKEN: ${{ github.token }}
+      with:
+        route: GET /repos/${{ github.repository }}/compare/{basehead}
+        basehead: ${{ inputs.fork-only-commit }}...${{ fromJSON(steps.repo.outputs.data).default_branch }}
+        per_page: 1
+    - name: Verify the fork-only marker belongs to the integration branch
+      if: >-
+        !contains(fromJSON('["identical","ahead"]'), fromJSON(steps.integration.outputs.data).status)
+      shell: bash
+      run: exit 1
+    - id: ancestry
+      uses: octokit/request-action@b91aabaa861c777dcdb14e2387e30eddf04619ae
+      env:
+        GITHUB_TOKEN: ${{ github.token }}
+      with:
+        route: GET /repos/${{ github.repository }}/compare/{basehead}
+        basehead: ${{ inputs.fork-only-commit }}...${{ fromJSON(steps.pr.outputs.data).head.sha }}
+        per_page: 1
+    - id: diff
+      uses: octokit/request-action@b91aabaa861c777dcdb14e2387e30eddf04619ae
+      env:
+        GITHUB_TOKEN: ${{ github.token }}
+      with:
+        route: GET /repos/${{ fromJSON(steps.repo.outputs.data).parent.full_name }}/compare/{basehead}
+        basehead: ${{ fromJSON(steps.repo.outputs.data).parent.default_branch }}...${{ fromJSON(steps.pr.outputs.data).head.sha }}
+        per_page: 1
+    - name: Reject integration history, empty or truncated comparisons and fork workflow changes
+      if: >-
+        contains(fromJSON('["identical","ahead"]'), fromJSON(steps.ancestry.outputs.data).status) ||
+        !fromJSON(steps.diff.outputs.data).files[0].filename || fromJSON(steps.diff.outputs.data).files[299].filename ||
+        contains(join(fromJSON(steps.diff.outputs.data).files.*.filename, '|'), '.github/workflows/fork-') ||
+        contains(join(fromJSON(steps.diff.outputs.data).files.*.previous_filename, '|'), '.github/workflows/fork-')
+      shell: bash
+      run: exit 1
+    - id: open
+      uses: octokit/request-action@b91aabaa861c777dcdb14e2387e30eddf04619ae
+      env:
+        GITHUB_TOKEN: ${{ github.token }}
+      with:
+        route: GET /repos/${{ fromJSON(steps.repo.outputs.data).parent.full_name }}/pulls
+        head: ${{ toJSON(fromJSON(steps.pr.outputs.data).head.label) }}
+        base: ${{ toJSON(fromJSON(steps.repo.outputs.data).parent.default_branch) }}
+        state: open
+        per_page: 1
+    - id: tip
+      if: inputs.publish == 'true'
+      uses: octokit/request-action@b91aabaa861c777dcdb14e2387e30eddf04619ae
+      env:
+        GITHUB_TOKEN: ${{ github.token }}
+      with:
+        route: GET /repos/${{ github.repository }}/git/ref/{ref}
+        ref: ${{ toJSON(format('heads/{0}', fromJSON(steps.pr.outputs.data).head.ref)) }}
+    - name: Verify the current feature and any existing upstream PR
+      if: >-
+        inputs.publish == 'true' && (fromJSON(steps.tip.outputs.data).object.sha != inputs.expected-head ||
+        (fromJSON(steps.open.outputs.data)[0].number &&
+        (fromJSON(steps.open.outputs.data)[0].head.repo.full_name != github.repository ||
+        fromJSON(steps.open.outputs.data)[0].head.sha != inputs.expected-head)))
+      shell: bash
+      run: exit 1
+    - id: created
+      if: inputs.publish == 'true' && !fromJSON(steps.open.outputs.data)[0].number
+      uses: octokit/request-action@b91aabaa861c777dcdb14e2387e30eddf04619ae
+      env:
+        GITHUB_TOKEN: ${{ inputs.upstream-token }}
+      with:
+        route: POST /repos/${{ fromJSON(steps.repo.outputs.data).parent.full_name }}/pulls
+        data: >-
+          {"base":${{ toJSON(fromJSON(steps.repo.outputs.data).parent.default_branch) }},"draft":true,
+          "head":${{ toJSON(fromJSON(steps.pr.outputs.data).head.label) }},
+          "title":${{ toJSON(fromJSON(steps.pr.outputs.data).title) }},
+          "body":${{ toJSON(fromJSON(steps.pr.outputs.data).body || '') }}}
+    - name: Link both PRs on the fork
+      if: inputs.publish == 'true'
+      uses: octokit/request-action@b91aabaa861c777dcdb14e2387e30eddf04619ae
+      env:
+        GITHUB_TOKEN: ${{ github.token }}
+      with:
+        route: POST /repos/${{ github.repository }}/issues/{number}/labels
+        number: ${{ inputs.pull-number }}
+        labels: '["upstream-linked","upstream-pr-${{ fromJSON(steps.created.outputs.data || ''{}'').number || fromJSON(steps.open.outputs.data)[0].number }}"]'

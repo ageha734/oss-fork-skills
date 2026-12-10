@@ -1,0 +1,25 @@
+name: Maintain fork
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '17 * * * *'
+permissions: {}
+jobs:
+  sync:
+    uses: ageha734/oss-fork-skills/.github/workflows/sync.yml@DISTRIBUTION_SHA
+    permissions:
+      actions: write
+      contents: read
+      pull-requests: read
+    with:
+      mirror: ${{ vars.FORK_MIRROR_BRANCH }}
+      workflow-policy: ${{ vars.FORK_WORKFLOW_POLICY || '[]' }}
+  reconcile:
+    needs: sync
+    uses: ageha734/oss-fork-skills/.github/workflows/reconcile.yml@DISTRIBUTION_SHA
+    permissions:
+      actions: write
+      contents: read
+      pull-requests: read
+    with:
+      mirror: ${{ vars.FORK_MIRROR_BRANCH }}

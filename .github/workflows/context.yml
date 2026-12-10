@@ -1,0 +1,42 @@
+name: Read fork branches
+on:
+  workflow_call:
+    inputs:
+      mirror:
+        type: string
+    outputs:
+      repository-name:
+        value: ${{ jobs.context.outputs.repository-name }}
+      upstream:
+        value: ${{ jobs.context.outputs.upstream }}
+      base:
+        value: ${{ jobs.context.outputs.base }}
+      integration:
+        value: ${{ jobs.context.outputs.integration }}
+      mirror:
+        value: ${{ jobs.context.outputs.mirror }}
+jobs:
+  context:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    outputs:
+      repository-name: ${{ fromJSON(steps.repo.outputs.data).name }}
+      upstream: ${{ fromJSON(steps.repo.outputs.data).parent.full_name }}
+      base: ${{ fromJSON(steps.repo.outputs.data).parent.default_branch }}
+      integration: ${{ fromJSON(steps.repo.outputs.data).default_branch }}
+      mirror: ${{ inputs.mirror || fromJSON(steps.repo.outputs.data).parent.default_branch }}
+    steps:
+      - id: repo
+        uses: octokit/request-action@b91aabaa861c777dcdb14e2387e30eddf04619ae
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        with:
+          route: GET /repos/${{ github.repository }}
+      - name: Verify the default integration branch and separate mirror
+        if: >-
+          !fromJSON(steps.repo.outputs.data).fork || fromJSON(steps.repo.outputs.data).private ||
+          !fromJSON(steps.repo.outputs.data).parent.full_name ||
+          github.ref != format('refs/heads/{0}', fromJSON(steps.repo.outputs.data).default_branch) ||
+          fromJSON(steps.repo.outputs.data).default_branch == (inputs.mirror || fromJSON(steps.repo.outputs.data).parent.default_branch)
+        run: exit 1

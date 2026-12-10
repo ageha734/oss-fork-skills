@@ -1,0 +1,48 @@
+name: Submit upstream draft PR
+on:
+  workflow_dispatch:
+    inputs:
+      fork_pr:
+        description: Source pull request number
+        type: number
+        required: true
+      publish:
+        description: Publish the verified draft
+        type: boolean
+        default: false
+permissions: {}
+concurrency:
+  group: fork-upstream-pr-${{ inputs.fork_pr }}
+  cancel-in-progress: false
+jobs:
+  preview:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      head: ${{ steps.preview.outputs.head }}
+    steps:
+      - id: preview
+        uses: ageha734/oss-fork-skills@DISTRIBUTION_SHA
+        with:
+          pull-number: ${{ inputs.fork_pr }}
+          fork-only-commit: ${{ vars.FORK_ONLY_COMMIT }}
+          mirror-branch: ${{ vars.FORK_MIRROR_BRANCH }}
+  publish:
+    needs: preview
+    if: inputs.publish
+    runs-on: ubuntu-24.04
+    environment: upstream-pr
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: ageha734/oss-fork-skills@DISTRIBUTION_SHA
+        with:
+          pull-number: ${{ inputs.fork_pr }}
+          fork-only-commit: ${{ vars.FORK_ONLY_COMMIT }}
+          mirror-branch: ${{ vars.FORK_MIRROR_BRANCH }}
+          publish: 'true'
+          expected-head: ${{ needs.preview.outputs.head }}
+          upstream-token: ${{ secrets.UPSTREAM_PR_TOKEN }}

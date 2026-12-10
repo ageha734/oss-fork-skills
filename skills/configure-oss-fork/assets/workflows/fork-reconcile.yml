@@ -1,0 +1,18 @@
+name: Continue fork PR reconciliation
+on:
+  workflow_dispatch:
+    inputs:
+      cursor:
+        description: GitHub page cursor
+        type: string
+permissions: {}
+jobs:
+  reconcile:
+    uses: ageha734/oss-fork-skills/.github/workflows/reconcile.yml@DISTRIBUTION_SHA
+    permissions:
+      actions: write
+      contents: read
+      pull-requests: read
+    with:
+      cursor: ${{ inputs.cursor }}
+      mirror: ${{ vars.FORK_MIRROR_BRANCH }}

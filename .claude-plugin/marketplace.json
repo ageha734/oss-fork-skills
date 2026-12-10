@@ -1,0 +1,16 @@
+{
+  "name": "ageha734-oss-forks",
+  "owner": {
+    "name": "ageha734"
+  },
+  "plugins": [
+    {
+      "name": "oss-fork-skills",
+      "source": "./",
+      "description": "公開 OSS の fork を設定し、同じ機能ブランチから上流へ修正 PR を提出します。"
+    }
+  ],
+  "metadata": {
+    "description": "公開 OSS の fork を設定し、修正 PR を提出するためのマーケットプレイス。"
+  }
+}

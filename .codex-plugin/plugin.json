@@ -1,0 +1,16 @@
+{
+  "name": "oss-fork-skills",
+  "version": "0.1.0",
+  "description": "公開 OSS の fork を設定し、同じ機能ブランチから上流へ修正 PR を提出します。",
+  "author": {
+    "name": "ageha734"
+  },
+  "license": "MIT",
+  "repository": "https://github.com/ageha734/oss-fork-skills",
+  "skills": "./skills/",
+  "interface": {
+    "displayName": "OSS Fork Skills",
+    "shortDescription": "公開 OSS の fork を設定し、同じ機能ブランチから上流へ修正 PR を提出します。",
+    "category": "Developer Tools"
+  }
+}

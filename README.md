@@ -1,32 +1,45 @@
 # OSS Fork Skills
 
-OSS の個人 fork で検証し、同じ機能ブランチから本家に修正 PR を提出するための Agent Skills。GitHub の設定と workflow は各 fork に置く。
+公開 OSS の fork を同期し、同じ機能ブランチから上流へ修正 PR を提出するためのプラグインと GitHub Action です。\
+上流のレビュー修正は fork に一度 push すると、両方の PR に反映されます。
 
-| やりたいこと | AI に渡す skill |
-| --- | --- |
-| 新しい fork を設定する、既存設定との差分を確認する | [configure-oss-fork](skills/configure-oss-fork/SKILL.md) |
-| 機能 PR を作成する、レビュー修正を両方に反映する、採用後に整理する | [submit-upstream-pr](skills/submit-upstream-pr/SKILL.md) |
-
-## 使い方
-
-skill を読む機能のある AI には、このリポジトリを取得し、対象の `SKILL.md` とそこから参照するファイルを渡す。Codex で個人用に使う場合は、クローンしたディレクトリで次を一度実行する。
+## Claude Code
 
 ```sh
-mkdir -p "$HOME/.agents/skills"
-ln -s "$PWD/skills/configure-oss-fork" "$HOME/.agents/skills/configure-oss-fork"
-ln -s "$PWD/skills/submit-upstream-pr" "$HOME/.agents/skills/submit-upstream-pr"
+claude plugin marketplace add ageha734/oss-fork-skills
+claude plugin install oss-fork-skills@ageha734-oss-forks
 ```
 
-設定前の依頼例
+セッションで `/oss-fork-skills:configure-oss-fork` または `/oss-fork-skills:submit-upstream-pr` を選びます。
 
-> $configure-oss-fork を使って OWNER/PROJECT の fork を点検してください。本家と fork のデフォルトブランチを検出し、停止する workflow、必要な権限、変更対象を表にしてください。まずは plan のみ。
+## Codex CLI
 
-適用時の依頼例
+```sh
+codex plugin marketplace add ageha734/oss-fork-skills
+codex plugin add oss-fork-skills@ageha734-oss-forks
+```
 
-> この計画を自分の fork に適用してください。管理用ブランチに設定 PR を作り、ビルド・リリースは起動せず検証してください。秘密値は自分の端末から登録します。
+対象 fork を開いて `$configure-oss-fork` に設定を依頼します。\
+提出する際は `$submit-upstream-pr` に fork 側の PR 番号を渡します。
 
-提出時の依頼例
+## GitHub Actions
 
-> $submit-upstream-pr を使って fork の PR #12 を確認してください。プレビュー後、指定した PR のタイトル・本文を保持して本家に Draft PR を作成してください。
+| 配布物 | 用途 |
+| --- | --- |
+| [OSS Fork Skills Upstream PR](action.yml) | PR の履歴と差分の検証、上流 Draft の作成、fork PR へのラベル付与 |
+| [同期 workflow](.github/workflows/sync.yml) | 対象 workflow の停止確認、ミラーの早送り、管理ブランチへの同期 PR |
+| [採用後の整理](.github/workflows/reconcile.yml) | 上流で採用されたコミットが管理ブランチに入った後、対応する fork PR を閉じる |
 
-[設定項目と選択肢](skills/configure-oss-fork/references/settings.md) · [設定プロファイル例](skills/configure-oss-fork/assets/fork-profile.example.yml) · [同期・投稿・自動クローズの実装手順](skills/configure-oss-fork/references/workflows.md)
+導入する fork には[呼び出し用の3ファイル](skills/configure-oss-fork/assets/workflows)を配置します。\
+設定から動作確認までの手順は[導入手順](skills/configure-oss-fork/references/workflows.md)にあります。
+
+## GitHub Marketplace へのリリース
+
+リリースするコミットの `action.yml` から **Draft a release** を開きます。\
+**Publish this Action to the GitHub Marketplace** を選び、初版のタグを `v0.1.0`、カテゴリを **Utilities** にして公開します。\
+初回はリポジトリ所有者が Developer Agreement に同意し、GitHub のメタデータ確認が通ったことを確認します。
+
+## ライセンス
+
+基本ライセンスは [MIT](LICENSE) です。\
+`sync.yml` と `reconcile.yml` には、ファイル先頭に記載した [MPL-2.0](licenses/MPL-2.0.txt) が適用されます。

@@ -1,0 +1,175 @@
+# SPDX-License-Identifier: MPL-2.0
+name: Synchronize a public fork
+on:
+  workflow_call:
+    inputs:
+      mirror:
+        type: string
+      workflow-policy:
+        description: JSON array of workflow filenames and their desired active or disabled_manually states.
+        type: string
+        default: '[]'
+permissions: {}
+concurrency:
+  group: oss-fork-sync-${{ github.repository }}
+  cancel-in-progress: false
+jobs:
+  context:
+    uses: ./.github/workflows/context.yml
+    with:
+      mirror: ${{ inputs.mirror }}
+    permissions:
+      contents: read
+  policy:
+    needs: context
+    if: inputs.workflow-policy != '[]'
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: write
+    strategy:
+      fail-fast: false
+      matrix:
+        workflow: ${{ fromJSON(inputs.workflow-policy) }}
+    steps:
+      - name: Read current workflow state
+        id: current
+        uses: octokit/request-action@b91aabaa861c777dcdb14e2387e30eddf04619ae
+        env: &token
+          GITHUB_TOKEN: ${{ github.token }}
+        with: &lookup
+          route: GET /repos/${{ github.repository }}/actions/workflows/{workflow_id}
+          workflow_id: ${{ toJSON(matrix.workflow.file) }}
+      - name: Disable the selected workflow
+        if: matrix.workflow.state == 'disabled_manually' && fromJSON(steps.current.outputs.data).state != 'disabled_manually'
+        uses: octokit/request-action@b91aabaa861c777dcdb14e2387e30eddf04619ae
+        env: *token
+        with:
+          route: PUT /repos/${{ github.repository }}/actions/workflows/{workflow_id}/disable
+          workflow_id: ${{ toJSON(matrix.workflow.file) }}
+      - id: verified
+        uses: octokit/request-action@b91aabaa861c777dcdb14e2387e30eddf04619ae
+        env: *token
+        with: *lookup
+      - name: Verify the requested state
+        if: >-
+          !contains(fromJSON('["active","disabled_manually"]'), matrix.workflow.state) ||
+          fromJSON(steps.verified.outputs.data).state != matrix.workflow.state
+        run: exit 1
+
+  sync:
+    needs: [context, policy]
+    if: >-
+      !cancelled() && needs.context.result == 'success' &&
+      (needs.policy.result == 'success' || needs.policy.result == 'skipped')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: fork-maintenance
+    permissions:
+      contents: read
+      pull-requests: read
+    env:
+      GITHUB_TOKEN: ${{ github.token }}
+    steps:
+      - name: Read upstream branch
+        id: source
+        uses: octokit/request-action@b91aabaa861c777dcdb14e2387e30eddf04619ae
+        with:
+          route: GET /repos/${{ needs.context.outputs.upstream }}/git/ref/heads/${{ needs.context.outputs.base }}
+      - name: Compare the mirror with upstream
+        id: mirror
+        uses: octokit/request-action@b91aabaa861c777dcdb14e2387e30eddf04619ae
+        with:
+          route: GET /repos/${{ github.repository }}/compare/{basehead}
+          basehead: ${{ needs.context.outputs.mirror }}...${{ fromJSON(steps.source.outputs.data).object.sha }}
+          per_page: 1
+      - name: Reject independent commits on the mirror
+        if: fromJSON(steps.mirror.outputs.data).behind_by != 0
+        run: exit 1
+      - name: Compare the integration branch with upstream
+        id: integration
+        uses: octokit/request-action@b91aabaa861c777dcdb14e2387e30eddf04619ae
+        with:
+          route: GET /repos/${{ github.repository }}/compare/{basehead}
+          basehead: ${{ needs.context.outputs.integration }}...${{ fromJSON(steps.source.outputs.data).object.sha }}
+          per_page: 1
+      - name: Mint a token scoped to this fork
+        if: fromJSON(steps.mirror.outputs.data).ahead_by > 0 || fromJSON(steps.integration.outputs.data).ahead_by > 0
+        id: app
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.FORK_SYNC_CLIENT_ID }}
+          private-key: ${{ secrets.FORK_SYNC_PRIVATE_KEY }}
+          repositories: ${{ needs.context.outputs.repository-name }}
+          permission-contents: write
+          permission-workflows: write
+          permission-pull-requests: write
+      - name: Fast-forward fork main
+        if: fromJSON(steps.mirror.outputs.data).ahead_by > 0
+        uses: octokit/request-action@b91aabaa861c777dcdb14e2387e30eddf04619ae
+        env: &sync-token
+          GITHUB_TOKEN: ${{ steps.app.outputs.token }}
+        with:
+          route: PATCH /repos/${{ github.repository }}/git/refs/heads/${{ needs.context.outputs.mirror }}
+          sha: ${{ toJSON(fromJSON(steps.source.outputs.data).object.sha) }}
+          force: false
+      - name: Read the mirror before integrating
+        id: tip
+        if: &pending fromJSON(steps.integration.outputs.data).ahead_by > 0
+        uses: octokit/request-action@b91aabaa861c777dcdb14e2387e30eddf04619ae
+        with:
+          route: GET /repos/${{ github.repository }}/git/ref/heads/${{ needs.context.outputs.mirror }}
+      - name: Reject a mirror that moved during synchronization
+        if: steps.tip.outcome == 'success' && fromJSON(steps.tip.outputs.data).object.sha != fromJSON(steps.source.outputs.data).object.sha
+        run: exit 1
+      - name: Find the integration PR
+        id: open
+        if: *pending
+        uses: octokit/request-action@b91aabaa861c777dcdb14e2387e30eddf04619ae
+        with:
+          route: GET /repos/${{ github.repository }}/pulls
+          head: ${{ toJSON(format('{0}:{1}', github.repository_owner, needs.context.outputs.mirror)) }}
+          base: ${{ toJSON(needs.context.outputs.integration) }}
+          state: open
+          per_page: 1
+      - name: Open an integration PR
+        id: created
+        if: steps.open.outcome == 'success' && !fromJSON(steps.open.outputs.data)[0].number
+        uses: octokit/request-action@b91aabaa861c777dcdb14e2387e30eddf04619ae
+        env: *sync-token
+        with:
+          route: POST /repos/${{ github.repository }}/pulls
+          base: ${{ toJSON(needs.context.outputs.integration) }}
+          head: ${{ toJSON(needs.context.outputs.mirror) }}
+          title: Sync the upstream mirror into the integration branch
+          body: Update the integration branch to include the verified upstream revision.
+      - name: Read merge eligibility of an existing integration PR
+        id: pull
+        if: steps.open.outcome == 'success' && fromJSON(steps.open.outputs.data)[0].number
+        uses: octokit/request-action@b91aabaa861c777dcdb14e2387e30eddf04619ae
+        with:
+          route: GET /repos/${{ github.repository }}/pulls/{pull_number}
+          pull_number: ${{ fromJSON(steps.open.outputs.data)[0].number }}
+      - name: Reject conflicts or a changed integration PR
+        if: >-
+          steps.pull.outcome == 'success' && (
+          fromJSON(steps.pull.outputs.data).mergeable_state == 'dirty' ||
+          fromJSON(steps.pull.outputs.data).head.repo.full_name != github.repository ||
+          fromJSON(steps.pull.outputs.data).head.ref != needs.context.outputs.mirror ||
+          fromJSON(steps.pull.outputs.data).head.sha != fromJSON(steps.source.outputs.data).object.sha ||
+          fromJSON(steps.pull.outputs.data).base.ref != needs.context.outputs.integration)
+        run: exit 1
+      - name: Merge the checked integration PR
+        id: merged
+        if: >-
+          steps.pull.outcome == 'success' && !fromJSON(steps.pull.outputs.data).draft &&
+          fromJSON(steps.pull.outputs.data).mergeable_state == 'clean'
+        uses: octokit/request-action@b91aabaa861c777dcdb14e2387e30eddf04619ae
+        env: *sync-token
+        with:
+          route: PUT /repos/${{ github.repository }}/pulls/{pull_number}/merge
+          pull_number: ${{ fromJSON(steps.pull.outputs.data).number }}
+          sha: ${{ toJSON(fromJSON(steps.source.outputs.data).object.sha) }}
+          merge_method: merge
+      - name: Fail if GitHub declined the merge
+        if: steps.merged.outcome == 'success' && !fromJSON(steps.merged.outputs.data).merged
+        run: exit 1

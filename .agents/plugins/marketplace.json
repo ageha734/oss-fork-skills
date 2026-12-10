@@ -1,0 +1,20 @@
+{
+  "name": "ageha734-oss-forks",
+  "interface": {
+    "displayName": "OSS Fork Tools"
+  },
+  "plugins": [
+    {
+      "name": "oss-fork-skills",
+      "source": {
+        "source": "local",
+        "path": "./"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Developer Tools"
+    }
+  ]
+}
