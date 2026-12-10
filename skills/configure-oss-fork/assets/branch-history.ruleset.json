@@ -1,0 +1,13 @@
+{
+  "name": "Protect mirror and integration history",
+  "target": "branch",
+  "enforcement": "active",
+  "conditions": {
+    "ref_name": {
+      "include": ["refs/heads/main", "refs/heads/fork-ci"],
+      "exclude": []
+    }
+  },
+  "bypass_actors": [],
+  "rules": [{"type": "deletion"}, {"type": "non_fast_forward"}]
+}
