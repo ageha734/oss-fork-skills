@@ -1,0 +1,153 @@
+name: Release OSS Fork Skills
+
+on:
+  pull_request:
+    branches: [master]
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  validate:
+    name: Validate release package
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    outputs:
+      tag: ${{ steps.package.outputs.tag }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Check workflows and distributed callers
+        uses: docker://rhysd/actionlint@sha256:ef8299f97635c4c30e2298f48f30763ab782a4ad2c95b744649439a039421e36 # 1.7.10
+        with:
+          args: >-
+            .github/workflows/context.yml .github/workflows/reconcile.yml
+            .github/workflows/sync.yml .github/workflows/release.yml
+            skills/configure-oss-fork/assets/workflows/fork-maintenance.yml
+            skills/configure-oss-fork/assets/workflows/fork-reconcile.yml
+            skills/configure-oss-fork/assets/workflows/fork-upstream-pr.yml
+      - name: Check plugin versions and package contents
+        id: package
+        shell: bash
+        run: |
+          version=$(jq -ers '
+            if (length == 2 and (map(.name) | unique) == ["oss-fork-skills"]
+                and (map(.version) | unique | length) == 1
+                and (.[0].version | test("^(0|[1-9][0-9]*)[.](0|[1-9][0-9]*)[.](0|[1-9][0-9]*)\\z")))
+            then .[0].version else error("Plugin manifests must agree on a stable X.Y.Z version") end
+          ' .claude-plugin/plugin.json .codex-plugin/plugin.json)
+          jq -es 'all(.[]; any(.plugins[]; .name == "oss-fork-skills"))' \
+            .claude-plugin/marketplace.json .agents/plugins/marketplace.json
+          test -s action.yml
+          test -s LICENSE
+          test -s skills/configure-oss-fork/SKILL.md
+          test -s skills/submit-upstream-pr/SKILL.md
+          echo "tag=v$version" >> "$GITHUB_OUTPUT"
+
+  distribute:
+    name: Publish version or prepare version PR
+    if: github.ref == 'refs/heads/master' && github.event_name != 'pull_request'
+    needs: validate
+    runs-on: ubuntu-24.04
+    environment: release
+    concurrency:
+      group: distribute-oss-fork-skills
+      cancel-in-progress: false
+    permissions:
+      contents: write
+      pull-requests: write
+    outputs:
+      version-pr: ${{ steps.pr.outputs.pull-request-number }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: master
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check the validated commit against the published version
+        id: plan
+        env:
+          TAG: ${{ needs.validate.outputs.tag }}
+        shell: bash
+        run: |
+          if [[ "$(git rev-parse HEAD)" != "$GITHUB_SHA" ]]; then
+            echo "A newer master commit has its own validation run."
+            exit 0
+          fi
+          commit=$GITHUB_SHA
+          operation=tag
+          if git show-ref --verify --quiet "refs/tags/$TAG"; then
+            commit=$(git rev-parse "$TAG^{commit}")
+            git merge-base --is-ancestor "$commit" HEAD
+            operation=publish
+            if [[ "$commit" != "$GITHUB_SHA" ]]; then operation=bump; fi
+          fi
+          echo "operation=$operation" >> "$GITHUB_OUTPUT"
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+      - name: Reserve the version for the validated commit
+        if: steps.plan.outputs.operation == 'tag'
+        uses: octokit/request-action@b91aabaa861c777dcdb14e2387e30eddf04619ae # v3.0.0
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        with:
+          route: POST /repos/${{ github.repository }}/git/refs
+          ref: ${{ toJSON(format('refs/tags/{0}', needs.validate.outputs.tag)) }}
+          sha: ${{ toJSON(github.sha) }}
+      - name: Publish GitHub Release
+        if: steps.plan.outputs.commit != ''
+        uses: ncipollo/release-action@339a81892b84b4eeb0f6e744e4574d79d0d9b8dd
+        with:
+          tag: ${{ needs.validate.outputs.tag }}
+          commit: ${{ steps.plan.outputs.commit }}
+          generateReleaseNotes: true
+          skipIfReleaseExists: true
+          allowUpdates: true
+          updateOnlyUnreleased: true
+      - name: Prepare the next patch version in both manifests
+        id: bump
+        if: steps.plan.outputs.operation == 'bump'
+        env:
+          TAG: ${{ needs.validate.outputs.tag }}
+        shell: bash
+        run: |
+          version=${TAG#v}
+          next="${version%.*}.$(( ${version##*.} + 1 ))"
+          for manifest in .claude-plugin/plugin.json .codex-plugin/plugin.json; do
+            jq --arg next "$next" '.version = $next' "$manifest" > "$manifest.tmp"
+            mv "$manifest.tmp" "$manifest"
+          done
+          echo "tag=v$next" >> "$GITHUB_OUTPUT"
+      - name: Open or refresh the version PR
+        id: pr
+        if: steps.plan.outputs.operation == 'bump'
+        uses: peter-evans/create-pull-request@3ffccacd46053766916f087ce41d627c0b8cf2d1 # v8
+        with:
+          token: ${{ secrets.RELEASE_PR_TOKEN || github.token }}
+          branch: automation/plugin-version
+          base: master
+          title: Release ${{ steps.bump.outputs.tag }}
+          commit-message: Bump plugin manifests to ${{ steps.bump.outputs.tag }}
+          body: 両プラグインのバージョンを更新します。マージすると GitHub Release を公開します。
+          add-paths: |
+            .claude-plugin/plugin.json
+            .codex-plugin/plugin.json
+
+  validate-version-pr:
+    name: Request checks for the generated version PR
+    needs: distribute
+    if: needs.distribute.outputs.version-pr != ''
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: write
+    steps:
+      - name: Dispatch read-only validation on the generated branch
+        uses: octokit/request-action@b91aabaa861c777dcdb14e2387e30eddf04619ae # v3.0.0
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        with:
+          route: POST /repos/${{ github.repository }}/actions/workflows/release.yml/dispatches
+          ref: automation/plugin-version

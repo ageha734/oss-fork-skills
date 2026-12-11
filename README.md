@@ -33,11 +33,12 @@ codex plugin add oss-fork-skills@ageha734-oss-forks
 導入する fork には[呼び出し用の3ファイル](skills/configure-oss-fork/assets/workflows)を配置します。\
 設定から動作確認までの手順は[導入手順](skills/configure-oss-fork/references/workflows.md)にあります。
 
-## GitHub Marketplace へのリリース
+## リリース
 
-リリースするコミットの `action.yml` から **Draft a release** を開きます。\
-**Publish this Action to the GitHub Marketplace** を選び、初版のタグを `v0.1.0`、カテゴリを **Utilities** にして公開します。\
-初回はリポジトリ所有者が Developer Agreement に同意し、GitHub のメタデータ確認が通ったことを確認します。
+公開済みのバージョンに変更が加わると、Actions が Claude Code と Codex のバージョンを同じパッチ番号に更新する PR を作ります。\
+その PR を手動で `master` にマージすると、検証後にタグとリリースノートを作成し、GitHub Release を公開します。\
+通常の PR も手動でマージします。\
+GitHub Marketplace に掲載するバージョンは、公開済みリリースの編集画面で **Publish this Action to the GitHub Marketplace** を選びます。
 
 ## ライセンス
 
